@@ -1,14 +1,12 @@
 import { useMemo, useState } from "react";
 import { PANAMAI_DATA } from "./data/panAmAi/data.js";
 import {
-  canPlaceAnotherRouteThisRound,
   findNextAvailableAirport,
   findNextAvailableRoute,
   formatPlaneName,
   getAirportStartIndex,
   getEngineerLetter,
   getKeepForRound,
-  getLargestAvailablePlane,
   getRequiredDiceForPlane,
   getRouteStartIndex,
   rollDie,
@@ -16,6 +14,31 @@ import {
   routeKey,
   shiftLeftIfBlocked,
 } from "./utils/panAmAi";
+import SmallButton from "./components/SmallButton.jsx";
+
+const PHASES = ["event", "engineer", "resolution", "panam"];
+
+const PHASE_LABELS = {
+  event: "Event Phase",
+  engineer: "Engineer Phase",
+  resolution: "Resolution Phase",
+  panam: "Pan Am Phase",
+};
+
+const B_POSITION_LABELS = {
+  1: "Top Left",
+  2: "Top Right",
+  3: "Bottom Left",
+  4: "Bottom Right",
+};
+
+const EMPTY_ENGINEER_SECTIONS = {
+  A: false,
+  B: false,
+  C: false,
+  D: false,
+  E: false,
+};
 
 function Section({ title, children, right }) {
   return (
@@ -29,50 +52,42 @@ function Section({ title, children, right }) {
   );
 }
 
-function Chip({ active = false, children, onClick }) {
+function StatusCard({ title, body, accent = "slate" }) {
+  const accentClasses = {
+    slate: "border-slate-200 bg-slate-50 text-slate-800",
+    green: "border-green-200 bg-green-50 text-green-900",
+    amber: "border-amber-200 bg-amber-50 text-amber-900",
+    blue: "border-blue-200 bg-blue-50 text-blue-900",
+  };
+
+  return (
+    <div
+      className={`rounded-2xl border px-4 py-4 ${accentClasses[accent] || accentClasses.slate}`}
+    >
+      <div className="text-sm font-semibold uppercase tracking-wide opacity-80">
+        {title}
+      </div>
+      <div className="mt-2 text-base font-medium leading-relaxed">{body}</div>
+    </div>
+  );
+}
+
+function ChipButton({ active = false, disabled = false, children, onClick }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-full border px-3 py-1 text-sm transition ${
-        active
-          ? "border-slate-900 bg-slate-900 text-white"
-          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+      disabled={disabled}
+      className={`rounded-full border px-3 py-1.5 text-sm transition ${
+        disabled
+          ? "cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400"
+          : active
+            ? "border-slate-900 bg-slate-900 text-white"
+            : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
       }`}
     >
       {children}
     </button>
-  );
-}
-
-function SmallButton({ children, onClick, variant = "default" }) {
-  const styles =
-    variant === "default"
-      ? "bg-slate-900 text-white hover:bg-slate-800"
-      : "bg-white text-slate-800 border border-slate-300 hover:bg-slate-50";
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-xl px-3 py-2 text-sm font-medium transition ${styles}`}
-    >
-      {children}
-    </button>
-  );
-}
-
-function ToggleItem({ label, checked, onChange }) {
-  return (
-    <label className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2">
-      <span className="text-sm text-slate-700">{label}</span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={onChange}
-        className="h-4 w-4"
-      />
-    </label>
   );
 }
 
@@ -130,215 +145,468 @@ function AirportRow({ airport, taken, onToggle }) {
   );
 }
 
+function getPreviousPhaseState(round, phase) {
+  const currentIndex = PHASES.indexOf(phase);
+
+  if (round === 1 && currentIndex === 0) {
+    return { round: 1, phase: "event" };
+  }
+
+  if (currentIndex > 0) {
+    return { round, phase: PHASES[currentIndex - 1] };
+  }
+
+  return { round: round - 1, phase: "panam" };
+}
+
+function getNextPhaseState(round, phase) {
+  const currentIndex = PHASES.indexOf(phase);
+
+  if (round === 7 && currentIndex === PHASES.length - 1) {
+    return { round: 7, phase: "panam" };
+  }
+
+  if (currentIndex < PHASES.length - 1) {
+    return { round, phase: PHASES[currentIndex + 1] };
+  }
+
+  return { round: round + 1, phase: "event" };
+}
+
+function getRoundRouteLimitLabel(round) {
+  return round === 7 ? "Unlimited" : "Max 2";
+}
+
+function getPlaneAdviceForRound(round) {
+  if (round >= 6) {
+    return "AI buys the largest legal plane physically available: Jet, then Cruiser, then Clipper, then Trimotor.";
+  }
+
+  if (round >= 3) {
+    return "AI buys the largest legal plane physically available: Cruiser, then Clipper, then Trimotor.";
+  }
+
+  return "AI buys the largest legal plane physically available: Clipper, then Trimotor.";
+}
+
 export default function App() {
   const [round, setRound] = useState(1);
-  const [redDie, setRedDie] = useState(null);
-  const [blueDie, setBlueDie] = useState(null);
-  const [singleDie, setSingleDie] = useState(null);
-  const [manualLetter, setManualLetter] = useState("");
-  const [occupiedLetters, setOccupiedLetters] = useState({
-    A: false,
-    B: false,
-    C: false,
-    D: false,
-    E: false,
-  });
-  const [bTrackSize, setBTrackSize] = useState(6);
-  const [bTrackPosition, setBTrackPosition] = useState(1);
+  const [phase, setPhase] = useState("event");
+
+  const [occupiedEngineerSections, setOccupiedEngineerSections] = useState(
+    EMPTY_ENGINEER_SECTIONS,
+  );
+
   const [takenAirports, setTakenAirports] = useState({});
   const [takenRoutes, setTakenRoutes] = useState({});
-  const [usedPlanes, setUsedPlanes] = useState({
-    trimotor: 0,
-    clipper: 0,
-    cruiser: 0,
-    jet: 0,
+
+  const [panAmRouteBuysByRound, setPanAmRouteBuysByRound] = useState({
+    1: "",
+    2: "",
+    3: "",
+    4: "",
+    5: "",
+    6: "",
+    7: "",
   });
-  const [optionalRouteCap, setOptionalRouteCap] = useState(false);
-  const [routesPlacedThisRound, setRoutesPlacedThisRound] = useState(0);
-  const [log, setLog] = useState([
-    "Ready. Roll engineer dice to begin the AI turn.",
-  ]);
 
-  const engineerTotal =
-    redDie != null && blueDie != null ? redDie + blueDie : null;
+  const [phaseOutput, setPhaseOutput] = useState(null);
 
-  const engineerLetter = useMemo(() => {
-    if (engineerTotal == null) return null;
-    return getEngineerLetter(
+  const [pendingAirport, setPendingAirport] = useState(null);
+  const [pendingRoute, setPendingRoute] = useState(null);
+
+  const [gameplayReferenceOpen, setGameplayReferenceOpen] = useState(false);
+  const [boardToolsOpen, setBoardToolsOpen] = useState(false);
+  const [openAiRules, setOpenAiRules] = useState({});
+
+  const keepAmount = useMemo(
+    () => getKeepForRound(PANAMAI_DATA.keepByRound, round),
+    [round],
+  );
+
+  const isPrevDisabled = round === 1 && phase === "event";
+  const isNextDisabled = round === 7 && phase === "panam";
+
+  function toggleAiRules(phaseId) {
+    setOpenAiRules((prev) => ({
+      ...prev,
+      [phaseId]: !prev[phaseId],
+    }));
+  }
+
+  function clearTemporaryPhaseState() {
+    setPhaseOutput(null);
+    setPendingAirport(null);
+    setPendingRoute(null);
+  }
+
+  function handlePrevPhase() {
+    if (isPrevDisabled) return;
+
+    const previous = getPreviousPhaseState(round, phase);
+    const roundChanged = previous.round !== round;
+
+    setRound(previous.round);
+    setPhase(previous.phase);
+    clearTemporaryPhaseState();
+
+    if (roundChanged) {
+      setOccupiedEngineerSections(EMPTY_ENGINEER_SECTIONS);
+    }
+  }
+
+  function handleNextPhase() {
+    if (isNextDisabled) return;
+
+    const next = getNextPhaseState(round, phase);
+    const roundChanged = next.round !== round;
+
+    setRound(next.round);
+    setPhase(next.phase);
+    clearTemporaryPhaseState();
+
+    if (roundChanged) {
+      setOccupiedEngineerSections(EMPTY_ENGINEER_SECTIONS);
+    }
+  }
+
+    function getWrappedOpenEngineerSection(startLetter, occupiedMap) {
+    const letters = ["A", "B", "C", "D", "E"];
+    const startIndex = letters.indexOf(startLetter);
+
+    if (startIndex === -1) return null;
+
+    const checkOrder = [
+      ...letters.slice(0, startIndex + 1).reverse(), // start, then move left
+      ...letters.slice(startIndex + 1).reverse(), // wrap around from right side back leftward
+    ];
+
+    for (const letter of checkOrder) {
+      if (!occupiedMap[letter]) {
+        return letter;
+      }
+    }
+
+    return null;
+  }
+
+  function handleEngineerTurn() {
+    const result = rollTwoDice();
+    const matrixLetter = getEngineerLetter(
       PANAMAI_DATA.engineerMatrix,
       round,
-      engineerTotal
+      result.total,
     );
-  }, [engineerTotal, round]);
 
-  const currentLetter = manualLetter || engineerLetter;
-  const keepAmount = getKeepForRound(PANAMAI_DATA.keepByRound, round);
-
-  function addLog(message) {
-    setLog((prev) => [message, ...prev].slice(0, 20));
-  }
-
-  function handleRollEngineerDice() {
-    const result = rollTwoDice();
-    setRedDie(result.red);
-    setBlueDie(result.blue);
-    addLog(
-      `Engineer roll: red ${result.red}, blue ${result.blue}, total ${result.total}.`
-    );
-  }
-
-  function handleRollSingleDie() {
-    const value = rollDie(6);
-    setSingleDie(value);
-    addLog(`Rolled 1d6: ${value}.`);
-    return value;
-  }
-
-  function clearDice() {
-    setRedDie(null);
-    setBlueDie(null);
-    setSingleDie(null);
-  }
-
-  function handleResolveEngineer() {
-    if (engineerTotal == null || !engineerLetter) {
-      addLog("Roll the engineer dice first.");
+    if (!matrixLetter) {
+      setPhaseOutput({
+        title: "Engineer Instruction",
+        body: "No engineer result was found for this round.",
+        accent: "amber",
+      });
       return;
     }
 
-    if (engineerLetter === "B") {
-      const value = rollDie(6);
-      setSingleDie(value);
+    const slot = getWrappedOpenEngineerSection(
+      matrixLetter,
+      occupiedEngineerSections,
+    );
 
-      const nextPosition =
-        ((bTrackPosition - 1 + (value - 1)) % Math.max(1, bTrackSize)) + 1;
-      setBTrackPosition(nextPosition);
-
-      addLog(
-        `Engineer result B: rolled ${value}. Place the AI engineer on B-track position ${nextPosition}. That becomes the new starting position next time.`
-      );
-      return;
-    }
-
-    const slot = shiftLeftIfBlocked(engineerLetter, occupiedLetters);
     if (!slot) {
-      addLog(
-        `Engineer result ${engineerLetter}: no open slot found on ${engineerLetter} or to its left.`
-      );
+      setPhaseOutput({
+        title: "Engineer Instruction",
+        body: `Matrix rolled ${result.total} → ${matrixLetter}, but all engineer sections are already taken for this round.`,
+        accent: "amber",
+      });
       return;
     }
 
-    setOccupiedLetters((prev) => ({ ...prev, [slot]: true }));
+    setOccupiedEngineerSections((prev) => ({
+      ...prev,
+      [slot]: true,
+    }));
 
-    if (engineerLetter === "C") {
-      addLog(
-        slot === "C"
-          ? "Engineer result C: place engineer on C. AI always takes the biggest plane available."
-          : `Engineer result C was blocked, so place on ${slot} instead. AI still takes the biggest plane available.`
-      );
+    if (slot === "B") {
+      const bRoll = rollDie(4);
+      const bPosition = B_POSITION_LABELS[bRoll];
+
+      setPhaseOutput({
+        title: "Engineer Instruction",
+        body:
+          slot === matrixLetter
+            ? `Matrix rolled ${result.total} → ${matrixLetter}. Place AI engineer in Section B on the ${bPosition} destination card bidding track.`
+            : `Matrix rolled ${result.total} → ${matrixLetter}, but it was taken. Wrap left and place AI engineer in Section B on the ${bPosition} destination card bidding track.`,
+        accent: "green",
+      });
       return;
     }
 
-    addLog(
-      slot === engineerLetter
-        ? `Engineer result ${engineerLetter}: place engineer on ${slot}.`
-        : `Engineer result ${engineerLetter} was blocked, so place on ${slot} instead.`
-    );
+    if (slot === "C") {
+      setPhaseOutput({
+        title: "Engineer Instruction",
+        body:
+          slot === matrixLetter
+            ? `Matrix rolled ${result.total} → ${matrixLetter}. Place AI engineer in Section C. AI takes the largest legal plane physically available.`
+            : `Matrix rolled ${result.total} → ${matrixLetter}, but it was taken. Wrap left and place AI engineer in Section C. AI takes the largest legal plane physically available.`,
+        accent: "green",
+      });
+      return;
+    }
+
+    setPhaseOutput({
+      title: "Engineer Instruction",
+      body:
+        slot === matrixLetter
+          ? `Matrix rolled ${result.total} → ${matrixLetter}. Place AI engineer in Section ${slot}.`
+          : `Matrix rolled ${result.total} → ${matrixLetter}, but it was taken. Wrap left and place AI engineer in Section ${slot}.`,
+      accent: "green",
+    });
   }
 
-  function handleResolveAirportA() {
+  function handleResolveA() {
     const result = rollTwoDice();
-    setRedDie(result.red);
-    setBlueDie(result.blue);
-
-    const startIndex = getAirportStartIndex(PANAMAI_DATA.airports, result.total);
+    const startIndex = getAirportStartIndex(
+      PANAMAI_DATA.airports,
+      result.total,
+    );
     const found = findNextAvailableAirport(
       PANAMAI_DATA.airports,
       takenAirports,
-      startIndex
+      startIndex,
     );
 
     if (!found.result) {
-      addLog(`A result: rolled ${result.total}. No airports available.`);
+      setPendingAirport(null);
+      setPhaseOutput({
+        title: "Resolution A",
+        body: "No airports are currently available in tracked state.",
+        accent: "amber",
+      });
       return;
     }
 
-    addLog(
-      `A result: rolled ${result.total}. Choose ${found.result.city} as the first available airport.`
+    const currentIndex = PANAMAI_DATA.airports.findIndex(
+      (airport) => airport.city === found.result.city,
     );
+
+    setPendingAirport({
+      airport: found.result,
+      roll: result.total,
+      currentIndex,
+    });
+
+    setPhaseOutput({
+      title: "Resolution A",
+      body: `Suggested airport: ${found.result.city}. Check the board and choose Available or Taken.`,
+      accent: "blue",
+    });
+  }
+
+  function handleAirportAvailable() {
+    if (!pendingAirport) return;
+
+    const { airport } = pendingAirport;
+
+    setTakenAirports((prev) => ({
+      ...prev,
+      [airport.city]: true,
+    }));
+
+    setPhaseOutput({
+      title: "Resolution A",
+      body: `Place the AI airport in ${airport.city}. It has now been marked as taken in the app.`,
+      accent: "green",
+    });
+
+    setPendingAirport(null);
+  }
+
+  function handleAirportTaken() {
+    if (!pendingAirport) return;
+
+    const { airport, currentIndex } = pendingAirport;
+
+    const nextTakenAirports = {
+      ...takenAirports,
+      [airport.city]: true,
+    };
+
+    setTakenAirports(nextTakenAirports);
+
+    const nextStartIndex =
+      (currentIndex + 1) % Math.max(1, PANAMAI_DATA.airports.length);
+
+    const found = findNextAvailableAirport(
+      PANAMAI_DATA.airports,
+      nextTakenAirports,
+      nextStartIndex,
+    );
+
+    if (!found.result) {
+      setPendingAirport(null);
+      setPhaseOutput({
+        title: "Resolution A",
+        body: "That airport was marked taken, and no other airports are currently available in tracked state.",
+        accent: "amber",
+      });
+      return;
+    }
+
+    const newIndex = PANAMAI_DATA.airports.findIndex(
+      (entry) => entry.city === found.result.city,
+    );
+
+    setPendingAirport({
+      airport: found.result,
+      roll: pendingAirport.roll,
+      currentIndex: newIndex,
+    });
+
+    setPhaseOutput({
+      title: "Resolution A",
+      body: `That airport was marked taken. Next suggested airport: ${found.result.city}.`,
+      accent: "blue",
+    });
   }
 
   function handleResolveB() {
-    addLog(
-      "B result: discard the AI Destination cards and add the money to the AI budget."
-    );
+    setPendingAirport(null);
+    setPendingRoute(null);
+
+    setPhaseOutput({
+      title: "Resolution B",
+      body: "Resolve one AI engineer in Section B based on its board position. Discard the destination card and take 0, 2, 4, or 6 money as appropriate.",
+      accent: "slate",
+    });
   }
 
   function handleResolveC() {
-    addLog("C result: use the standard rule.");
+    setPendingAirport(null);
+    setPendingRoute(null);
+
+    setPhaseOutput({
+      title: "Resolution C",
+      body: getPlaneAdviceForRound(round),
+      accent: "slate",
+    });
   }
 
-  function handleResolveD() {
-    const canPlace = canPlaceAnotherRouteThisRound({
-      optionalCapEnabled: optionalRouteCap,
-      round,
-      routesPlacedThisRound,
-    });
-
-    if (!canPlace) {
-      addLog(
-        `D result: route cap reached for round ${round}. Optional cap blocks additional routes.`
-      );
-      return;
-    }
-
-    const plane = getLargestAvailablePlane(
-      usedPlanes,
-      PANAMAI_DATA.planeInventory
-    );
-
-    if (!plane) {
-      addLog("D result: no planes available.");
-      return;
-    }
-
+  function handleResolveD(plane) {
     const diceNeeded = getRequiredDiceForPlane(plane);
-    const roll =
-      diceNeeded === 1 ? rollDie(6) : (() => {
-        const result = rollTwoDice();
-        setRedDie(result.red);
-        setBlueDie(result.blue);
-        return result.total;
-      })();
 
-    if (diceNeeded === 1) {
-      setSingleDie(roll);
-    }
+    const roll = diceNeeded === 1 ? rollDie(6) : rollTwoDice().total;
 
     const routes = PANAMAI_DATA.routes[plane];
     const startIndex = getRouteStartIndex(routes, roll);
     const found = findNextAvailableRoute(routes, takenRoutes, startIndex);
 
     if (!found.result) {
-      addLog(
-        `D result: ${formatPlaneName(plane)} rolled ${roll}. No routes available.`
-      );
+      setPendingRoute(null);
+      setPhaseOutput({
+        title: "Resolution D",
+        body: `No ${formatPlaneName(plane)} routes are currently available in tracked state.`,
+        accent: "amber",
+      });
       return;
     }
 
-    setUsedPlanes((prev) => ({
-      ...prev,
-      [plane]: prev[plane] + 1,
-    }));
-    setRoutesPlacedThisRound((prev) => prev + 1);
-
-    addLog(
-      `D result: ${formatPlaneName(plane)} rolled ${roll}. Place route ${found.result.from} → ${found.result.to}.`
+    const currentIndex = routes.findIndex(
+      (route) => routeKey(route) === routeKey(found.result),
     );
+
+    setPendingRoute({
+      plane,
+      roll,
+      route: found.result,
+      currentIndex,
+    });
+
+    setPhaseOutput({
+      title: "Resolution D",
+      body: `Suggested ${formatPlaneName(plane)} route: ${found.result.from} → ${found.result.to}. Check the board and choose Available or Taken.`,
+      accent: "blue",
+    });
+  }
+
+  function handleRouteAvailable() {
+    if (!pendingRoute) return;
+
+    const { route, plane } = pendingRoute;
+    const key = routeKey(route);
+
+    setTakenRoutes((prev) => ({
+      ...prev,
+      [key]: true,
+    }));
+
+    setPhaseOutput({
+      title: "Resolution D",
+      body: `Place the ${formatPlaneName(plane)} on ${route.from} → ${route.to}. That route has now been marked as taken in the app.`,
+      accent: "green",
+    });
+
+    setPendingRoute(null);
+  }
+
+  function handleRouteTaken() {
+    if (!pendingRoute) return;
+
+    const { plane, route, currentIndex } = pendingRoute;
+    const key = routeKey(route);
+
+    const nextTakenRoutes = {
+      ...takenRoutes,
+      [key]: true,
+    };
+
+    setTakenRoutes(nextTakenRoutes);
+
+    const routes = PANAMAI_DATA.routes[plane];
+    const nextStartIndex = (currentIndex + 1) % Math.max(1, routes.length);
+
+    const found = findNextAvailableRoute(
+      routes,
+      nextTakenRoutes,
+      nextStartIndex,
+    );
+
+    if (!found.result) {
+      setPendingRoute(null);
+      setPhaseOutput({
+        title: "Resolution D",
+        body: `That route was marked taken, and no other ${formatPlaneName(plane)} routes are currently available in tracked state.`,
+        accent: "amber",
+      });
+      return;
+    }
+
+    const newIndex = routes.findIndex(
+      (entry) => routeKey(entry) === routeKey(found.result),
+    );
+
+    setPendingRoute({
+      plane,
+      roll: pendingRoute.roll,
+      route: found.result,
+      currentIndex: newIndex,
+    });
+
+    setPhaseOutput({
+      title: "Resolution D",
+      body: `That route was marked taken. Next suggested ${formatPlaneName(plane)} route: ${found.result.from} → ${found.result.to}.`,
+      accent: "blue",
+    });
   }
 
   function handleResolveE() {
-    addLog("E result: choose for the AI player.");
+    setPendingAirport(null);
+    setPendingRoute(null);
+
+    setPhaseOutput({
+      title: "Resolution E",
+      body: "Draw 1 Directive card for AI.",
+      accent: "slate",
+    });
   }
 
   function toggleAirport(city) {
@@ -356,372 +624,487 @@ export default function App() {
     }));
   }
 
-  function nextRound() {
-    setRound((prev) => Math.min(7, prev + 1));
-    setRoutesPlacedThisRound(0);
-    addLog("Advanced to next round. Routes placed this round reset.");
+  function clearTrackedAirports() {
+    setTakenAirports({});
+    setPendingAirport(null);
+
+    if (phase === "resolution") {
+      setPhaseOutput({
+        title: "Board Tracking",
+        body: "Tracked airports were cleared.",
+        accent: "slate",
+      });
+    }
   }
 
-  function previousRound() {
-    setRound((prev) => Math.max(1, prev - 1));
-    setRoutesPlacedThisRound(0);
-    addLog("Moved back one round. Routes placed this round reset.");
+  function clearTrackedRoutes() {
+    setTakenRoutes({});
+    setPendingRoute(null);
+
+    if (phase === "resolution") {
+      setPhaseOutput({
+        title: "Board Tracking",
+        body: "Tracked routes were cleared.",
+        accent: "slate",
+      });
+    }
   }
 
-  function resetBoardTracking() {
-    setOccupiedLetters({
-      A: false,
-      B: false,
-      C: false,
-      D: false,
-      E: false,
-    });
+  function resetCurrentRoundEngineerPhase() {
+    setOccupiedEngineerSections(EMPTY_ENGINEER_SECTIONS);
+
+    if (phase === "engineer") {
+      setPhaseOutput({
+        title: "Engineer Instruction",
+        body: "Current round engineer-section occupancy was reset.",
+        accent: "slate",
+      });
+    }
+  }
+
+  function handleResetGameTracking() {
+    setOccupiedEngineerSections(EMPTY_ENGINEER_SECTIONS);
     setTakenAirports({});
     setTakenRoutes({});
-    setUsedPlanes({
-      trimotor: 0,
-      clipper: 0,
-      cruiser: 0,
-      jet: 0,
+    clearTemporaryPhaseState();
+    setPhaseOutput({
+      title: "Tracking Reset",
+      body: "Tracked engineer occupancy, airports, and routes were reset.",
+      accent: "slate",
     });
-    setRoutesPlacedThisRound(0);
-    setBTrackPosition(1);
-    clearDice();
-    addLog("Reset tracked board state, planes, routes, airports, and dice.");
+  }
+
+  function renderPhasePanel() {
+    if (phase === "event") {
+      return (
+        <Section title="Round Event">
+          <div className="space-y-4">
+            <StatusCard
+              title="What to do"
+              body={`Draw and resolve Round ${round} Event Card.`}
+              accent="slate"
+            />
+          </div>
+        </Section>
+      );
+    }
+
+    if (phase === "engineer") {
+      return (
+        <Section
+          title="AI Engineer Turn"
+          right={
+            <SmallButton
+              onClick={resetCurrentRoundEngineerPhase}
+              variant="secondary"
+            >
+              Reset Engineer Round
+            </SmallButton>
+          }
+        >
+          <div className="space-y-4">
+            <StatusCard
+              title="How it works"
+              body="Click once to roll hidden 2d6 on the engineer matrix. If the selected section is already taken by another AI engineer this round, the app shifts left to the next open section."
+              accent="slate"
+            />
+
+            <div className="flex flex-wrap gap-2">
+              <SmallButton onClick={handleEngineerTurn}>
+                Click for AI Turn
+              </SmallButton>
+            </div>
+
+            <div>
+              <div className="mb-2 text-sm font-medium text-slate-700">
+                Current round matrix occupancy
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {["A", "B", "C", "D", "E"].map((letter) => (
+                  <ChipButton
+                    key={letter}
+                    active={occupiedEngineerSections[letter]}
+                    onClick={() =>
+                      setOccupiedEngineerSections((prev) => ({
+                        ...prev,
+                        [letter]: !prev[letter],
+                      }))
+                    }
+                  >
+                    {letter}{" "}
+                    {occupiedEngineerSections[letter] ? "Taken" : "Open"}
+                  </ChipButton>
+                ))}
+              </div>
+              <p className="mt-2 text-sm text-slate-500">
+                Use these only to correct the current round if needed.
+              </p>
+            </div>
+          </div>
+        </Section>
+      );
+    }
+
+    if (phase === "resolution") {
+      return (
+        <Section
+          title="Resolve AI Sections"
+          right={
+            <div className="text-sm font-medium text-slate-600">
+              {getRoundRouteLimitLabel(round)} this round
+            </div>
+          }
+        >
+          <div className="space-y-5">
+            <StatusCard
+              title="Order"
+              body="Resolve AI sections in order: A, B, C, D, E. Click the section you are resolving for a single AI action."
+              accent="slate"
+            />
+
+            <div>
+              <div className="mb-2 text-sm font-medium text-slate-700">
+                Sections
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <SmallButton onClick={handleResolveA}>A</SmallButton>
+                <SmallButton onClick={handleResolveB} variant="secondary">
+                  B
+                </SmallButton>
+                <SmallButton onClick={handleResolveC} variant="secondary">
+                  C
+                </SmallButton>
+                <SmallButton onClick={handleResolveE} variant="secondary">
+                  E
+                </SmallButton>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 text-sm font-medium text-slate-700">
+                Section D: choose plane type
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <SmallButton onClick={() => handleResolveD("trimotor")}>
+                  Trimotor
+                </SmallButton>
+                <SmallButton
+                  onClick={() => handleResolveD("clipper")}
+                  variant="secondary"
+                >
+                  Clipper
+                </SmallButton>
+                <SmallButton
+                  onClick={() => handleResolveD("cruiser")}
+                  variant="secondary"
+                  disabled={round < 3}
+                >
+                  Cruiser
+                </SmallButton>
+                <SmallButton
+                  onClick={() => handleResolveD("jet")}
+                  variant="secondary"
+                  disabled={round < 6}
+                >
+                  Jet
+                </SmallButton>
+              </div>
+              <p className="mt-2 text-sm text-slate-500">
+                Cruiser is disabled before round 3. Jet is disabled before round
+                6.
+              </p>
+            </div>
+
+            {pendingAirport && (
+              <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4">
+                <div className="text-sm font-semibold uppercase tracking-wide text-blue-800">
+                  Airport Check
+                </div>
+                <div className="mt-2 text-blue-950">
+                  {pendingAirport.airport.city}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <SmallButton onClick={handleAirportAvailable}>
+                    Available
+                  </SmallButton>
+                  <SmallButton onClick={handleAirportTaken} variant="secondary">
+                    Taken
+                  </SmallButton>
+                </div>
+              </div>
+            )}
+
+            {pendingRoute && (
+              <div className="rounded-2xl border border-blue-200 bg-blue-50 p-4">
+                <div className="text-sm font-semibold uppercase tracking-wide text-blue-800">
+                  Route Check
+                </div>
+                <div className="mt-2 text-blue-950">
+                  {pendingRoute.route.from} → {pendingRoute.route.to}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <SmallButton onClick={handleRouteAvailable}>
+                    Available
+                  </SmallButton>
+                  <SmallButton onClick={handleRouteTaken} variant="secondary">
+                    Taken
+                  </SmallButton>
+                </div>
+              </div>
+            )}
+          </div>
+        </Section>
+      );
+    }
+
+    return (
+      <Section title="Pan Am Turn">
+        <div className="space-y-4">
+          <StatusCard
+            title="What to do"
+            body="Take the Pan Am turn as normal. Pan Am expands, income is taken, and stock is purchased."
+            accent="slate"
+          />
+
+          <StatusCard
+            title="Pan Am route buys"
+            body={
+              panAmRouteBuysByRound[round] === ""
+                ? "No value entered yet for this round."
+                : `Pan Am buys ${panAmRouteBuysByRound[round]} route(s) this round.`
+            }
+            accent="blue"
+          />
+
+          <StatusCard
+            title="AI stock reminder"
+            body={`AI keeps ${keepAmount} money, then buys as much stock as possible with the rest.`}
+            accent="green"
+          />
+        </div>
+      </Section>
+    );
   }
 
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900">
-      <div className="mx-auto max-w-7xl px-4 py-6">
+      <div className="mx-auto max-w-5xl px-4 py-6">
         <header className="mb-6 rounded-3xl bg-slate-900 px-5 py-5 text-white shadow-lg">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
               <h1 className="text-2xl font-bold">Pan Am Solo AI Helper</h1>
               <p className="mt-1 max-w-2xl text-sm text-slate-300">
-                Vite + React helper for the simplified solo AI mode. Roll dice,
-                resolve engineer placement, resolve A/B/C/D/E, and track routes,
-                airports, and remaining planes.
+                Guided round-and-phase helper for the solo AI flow.
               </p>
             </div>
 
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              <SmallButton onClick={previousRound} variant="secondary">
-                Round -
+              <SmallButton
+                onClick={handlePrevPhase}
+                variant="secondary"
+                disabled={isPrevDisabled}
+              >
+                Prev Phase
               </SmallButton>
-              <SmallButton onClick={nextRound} variant="secondary">
-                Round +
+              <SmallButton
+                onClick={handleNextPhase}
+                variant="secondary"
+                disabled={isNextDisabled}
+              >
+                Next Phase
               </SmallButton>
-              <SmallButton onClick={resetBoardTracking} variant="secondary">
-                Reset State
+              <SmallButton
+                onClick={handleResetGameTracking}
+                variant="secondary"
+              >
+                Reset Tracking
               </SmallButton>
             </div>
           </div>
         </header>
 
-        <div className="mb-6 grid gap-4 lg:grid-cols-4">
+        <div className="mb-6 grid gap-4 lg:grid-cols-[220px_1fr]">
           <Section title="Round">
             <div className="text-4xl font-bold">{round}</div>
-            <div className="mt-2 text-sm text-slate-600">
-              Keep <span className="font-semibold">{keepAmount}</span> cash this
-              round, then spend all extra money on stock.
-            </div>
-          </Section>
-
-          <Section title="Engineer Dice">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-xl bg-red-50 p-3 text-center">
-                <div className="text-xs font-semibold uppercase text-red-700">
-                  Red
-                </div>
-                <div className="mt-1 text-2xl font-bold">{redDie ?? "-"}</div>
-              </div>
-              <div className="rounded-xl bg-blue-50 p-3 text-center">
-                <div className="text-xs font-semibold uppercase text-blue-700">
-                  Blue
-                </div>
-                <div className="mt-1 text-2xl font-bold">{blueDie ?? "-"}</div>
-              </div>
-              <div className="rounded-xl bg-slate-100 p-3 text-center">
-                <div className="text-xs font-semibold uppercase text-slate-600">
-                  1d6
-                </div>
-                <div className="mt-1 text-2xl font-bold">
-                  {singleDie ?? "-"}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 text-sm text-slate-700">
-              Total:{" "}
-              <span className="font-semibold">
-                {engineerTotal == null ? "-" : engineerTotal}
-              </span>
-            </div>
-
-            <div className="mt-3 flex flex-wrap gap-2">
-              <SmallButton onClick={handleRollEngineerDice}>
-                Roll Red + Blue
-              </SmallButton>
-              <SmallButton onClick={handleRollSingleDie} variant="secondary">
-                Roll 1d6
-              </SmallButton>
-            </div>
-          </Section>
-
-          <Section title="Engineer Result">
-            <div className="text-sm text-slate-600">Current chart letter</div>
-            <div className="mt-1 text-4xl font-bold">
-              {engineerLetter ?? "-"}
-            </div>
-
-            <div className="mt-4 text-sm text-slate-600">
-              Manual override letter
-            </div>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {["", "A", "B", "C", "D", "E"].map((letter) => (
-                <Chip
-                  key={letter || "auto"}
-                  active={manualLetter === letter}
-                  onClick={() => setManualLetter(letter)}
-                >
-                  {letter || "Auto"}
-                </Chip>
-              ))}
-            </div>
-
-            <div className="mt-4">
-              <SmallButton onClick={handleResolveEngineer}>
-                Resolve Engineer
-              </SmallButton>
-            </div>
-          </Section>
-
-          <Section title="B Track">
-            <label className="block text-sm text-slate-600">Track size</label>
-            <input
-              type="number"
-              min="1"
-              value={bTrackSize}
-              onChange={(e) =>
-                setBTrackSize(Math.max(1, Number(e.target.value) || 1))
-              }
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
-            />
-
-            <div className="mt-4 text-sm text-slate-600">Current position</div>
-            <div className="mt-1 text-3xl font-bold">{bTrackPosition}</div>
-          </Section>
-        </div>
-
-        <div className="mb-6 grid gap-4 lg:grid-cols-3">
-          <Section title="Resolution Letter">
-            <div className="text-5xl font-bold">{currentLetter || "-"}</div>
-            <p className="mt-2 text-sm text-slate-600">
-              Auto uses the engineer chart result. Manual override lets you test
-              prompts directly.
-            </p>
-
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <SmallButton onClick={handleResolveAirportA}>Resolve A</SmallButton>
-              <SmallButton onClick={handleResolveB} variant="secondary">
-                Resolve B
-              </SmallButton>
-              <SmallButton onClick={handleResolveC} variant="secondary">
-                Resolve C
-              </SmallButton>
-              <SmallButton onClick={handleResolveD}>Resolve D</SmallButton>
-              <SmallButton onClick={handleResolveE} variant="secondary">
-                Resolve E
-              </SmallButton>
-            </div>
-          </Section>
-
-          <Section title="Engineer Slot Occupancy">
-            <div className="grid grid-cols-2 gap-2">
-              {["A", "B", "C", "D", "E"].map((letter) => (
-                <ToggleItem
-                  key={letter}
-                  label={`Slot ${letter} taken`}
-                  checked={occupiedLetters[letter]}
-                  onChange={() =>
-                    setOccupiedLetters((prev) => ({
-                      ...prev,
-                      [letter]: !prev[letter],
-                    }))
-                  }
-                />
-              ))}
-            </div>
-          </Section>
-
-          <Section
-            title="Round Route Cap"
-            right={
-              <label className="flex items-center gap-2 text-sm text-slate-600">
-                <input
-                  type="checkbox"
-                  checked={optionalRouteCap}
-                  onChange={(e) => setOptionalRouteCap(e.target.checked)}
-                />
-                Enable
+            <div>
+              <label className="block text-sm font-medium text-slate-700">
+                Pan Am route buys this round: 1 (placeholder...needs values when available)
               </label>
-            }
-          >
-            <div className="text-sm text-slate-700">
-              Routes placed this round:{" "}
-              <span className="font-semibold">{routesPlacedThisRound}</span>
+              
             </div>
-            <p className="mt-2 text-sm text-slate-600">
-              Optional rule: max 2 routes per round, except round 7.
-            </p>
+          </Section>
+
+          <Section title="Current Phase">
+            <div className="text-3xl font-bold">{PHASE_LABELS[phase]}</div>
           </Section>
         </div>
 
-        <div className="mb-6 grid gap-4 lg:grid-cols-2">
-          <Section title="Plane Inventory">
-            <div className="grid gap-2">
-              {Object.entries(PANAMAI_DATA.planeInventory).map(([plane, total]) => {
-                const used = usedPlanes[plane];
-                const remaining = total - used;
+        <div className="mb-6">{renderPhasePanel()}</div>
+
+        {phaseOutput && (
+          <div className="mb-6">
+            <StatusCard
+              title={phaseOutput.title}
+              body={phaseOutput.body}
+              accent={phaseOutput.accent}
+            />
+          </div>
+        )}
+
+        <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setBoardToolsOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-3 text-left"
+          >
+            <h2 className="text-lg font-semibold text-slate-900">
+              Board Tracking Tools
+            </h2>
+            <span
+              className={`inline-block transform text-slate-500 transition-transform duration-300 ${
+                boardToolsOpen ? "rotate-90" : "rotate-0"
+              }`}
+            >
+              ▸
+            </span>
+          </button>
+
+          <div
+            className={`overflow-hidden transition-all duration-500 ease-in-out ${
+              boardToolsOpen
+                ? "mt-4 max-h-[2000px] opacity-100"
+                : "max-h-0 opacity-0"
+            }`}
+          >
+            <div className="space-y-5">
+              <div className="flex flex-wrap gap-2">
+                <SmallButton onClick={clearTrackedAirports} variant="secondary">
+                  Clear Tracked Airports
+                </SmallButton>
+                <SmallButton onClick={clearTrackedRoutes} variant="secondary">
+                  Clear Tracked Routes
+                </SmallButton>
+              </div>
+
+              <div className="grid gap-4 xl:grid-cols-2">
+                <div>
+                  <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-600">
+                    Airports
+                  </h3>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {PANAMAI_DATA.airports.map((airport) => (
+                      <AirportRow
+                        key={airport.city}
+                        airport={airport}
+                        taken={!!takenAirports[airport.city]}
+                        onToggle={() => toggleAirport(airport.city)}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-slate-600">
+                    Routes
+                  </h3>
+                  <div className="space-y-4">
+                    {Object.entries(PANAMAI_DATA.routes).map(
+                      ([plane, routes]) => (
+                        <div key={plane}>
+                          <h4 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-500">
+                            {formatPlaneName(plane)}
+                          </h4>
+                          <div className="grid gap-2">
+                            {routes.map((route) => (
+                              <RouteRow
+                                key={routeKey(route)}
+                                route={route}
+                                taken={!!takenRoutes[routeKey(route)]}
+                                onToggle={() => toggleRoute(route)}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-slate-700 bg-slate-900 p-4 shadow-lg">
+          <button
+            type="button"
+            onClick={() => setGameplayReferenceOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-3 text-left"
+          >
+            <h2 className="text-xl font-bold text-slate-200">
+              Gameplay Reference
+            </h2>
+            <span
+              className={`inline-block transform text-slate-300 transition-transform duration-300 ${
+                gameplayReferenceOpen ? "rotate-90" : "rotate-0"
+              }`}
+            >
+              ▸
+            </span>
+          </button>
+
+          <div
+            className={`overflow-hidden transition-all duration-500 ease-in-out ${
+              gameplayReferenceOpen
+                ? "mt-4 max-h-[2000px] opacity-100"
+                : "max-h-0 opacity-0"
+            }`}
+          >
+            <div className="space-y-4">
+              {PANAMAI_DATA.referencePhases.map((phaseRef) => {
+                const isOpen = openAiRules[phaseRef.id] || false;
 
                 return (
                   <div
-                    key={plane}
-                    className="rounded-xl border border-slate-200 px-3 py-3"
+                    key={phaseRef.id}
+                    className="rounded-xl border border-slate-700 bg-slate-800 p-4"
                   >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="font-semibold">
-                          {formatPlaneName(plane)}
-                        </div>
-                        <div className="text-sm text-slate-600">
-                          Used {used} / {total}
-                        </div>
-                      </div>
+                    <h3 className="text-lg font-semibold text-slate-300">
+                      {phaseRef.id}. {phaseRef.title}
+                    </h3>
 
-                      <div className="text-right">
-                        <div className="text-sm text-slate-500">Remaining</div>
-                        <div className="text-xl font-bold">{remaining}</div>
-                      </div>
-                    </div>
+                    <p className="mt-2 text-slate-200">
+                      {phaseRef.description}
+                    </p>
 
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <SmallButton
-                        onClick={() =>
-                          setUsedPlanes((prev) => ({
-                            ...prev,
-                            [plane]: Math.min(total, prev[plane] + 1),
-                          }))
-                        }
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleAiRules(phaseRef.id)}
+                        className="rounded-md border border-green-500 px-3 py-1 text-sm font-semibold text-green-400 transition hover:bg-green-500/10"
                       >
-                        +1 Used
-                      </SmallButton>
-                      <SmallButton
-                        variant="secondary"
-                        onClick={() =>
-                          setUsedPlanes((prev) => ({
-                            ...prev,
-                            [plane]: Math.max(0, prev[plane] - 1),
-                          }))
-                        }
+                        {isOpen ? "Hide AI Rules" : "Show AI Rules"}
+                      </button>
+
+                      <div
+                        className={`overflow-hidden transition-all duration-500 ease-in-out ${
+                          isOpen
+                            ? "mt-3 max-h-96 opacity-100"
+                            : "max-h-0 opacity-0"
+                        }`}
                       >
-                        -1 Used
-                      </SmallButton>
+                        <ul className="mt-2 list-disc space-y-1 pl-5 text-green-300">
+                          {phaseRef.aiRules.map((rule, index) => (
+                            <li key={index}>{rule}</li>
+                          ))}
+                        </ul>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </Section>
-
-          <Section title="Action Log">
-            <div className="space-y-2">
-              {log.map((entry, index) => (
-                <div
-                  key={`${entry}-${index}`}
-                  className="rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700"
-                >
-                  {entry}
-                </div>
-              ))}
-            </div>
-          </Section>
-        </div>
-
-        <div className="mb-6 grid gap-4 xl:grid-cols-2">
-          <Section title="Airport Availability">
-            <div className="grid gap-2 sm:grid-cols-2">
-              {PANAMAI_DATA.airports.map((airport) => (
-                <AirportRow
-                  key={airport.city}
-                  airport={airport}
-                  taken={!!takenAirports[airport.city]}
-                  onToggle={() => toggleAirport(airport.city)}
-                />
-              ))}
-            </div>
-          </Section>
-
-          <Section title="Route Availability">
-            <div className="space-y-4">
-              {Object.entries(PANAMAI_DATA.routes).map(([plane, routes]) => (
-                <div key={plane}>
-                  <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-600">
-                    {formatPlaneName(plane)}
-                  </h3>
-                  <div className="grid gap-2">
-                    {routes.map((route) => (
-                      <RouteRow
-                        key={routeKey(route)}
-                        route={route}
-                        taken={!!takenRoutes[routeKey(route)]}
-                        onToggle={() => toggleRoute(route)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Section>
-        </div>
-
-        <Section title="Rules Snapshot">
-          <div className="grid gap-3 text-sm text-slate-700 md:grid-cols-2">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <div className="font-semibold">Setup / Event</div>
-              <p className="mt-1">
-                Do not give Destination cards to the AI. Event phase uses
-                standard rules; you play for the AI.
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 p-3">
-              <div className="font-semibold">Engineer Phase</div>
-              <p className="mt-1">
-                Roll 2 dice, use the round chart, shift left if blocked. B uses
-                persistent 1d6 position tracking. C always takes the biggest
-                plane available.
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 p-3">
-              <div className="font-semibold">Resolution</div>
-              <p className="mt-1">
-                A uses airports with wraparound. B is a cue to discard AI
-                Destination cards for money. D uses the biggest available plane
-                and route wraparound. E prompts manual choice.
-              </p>
-            </div>
-
-            <div className="rounded-xl bg-slate-50 p-3">
-              <div className="font-semibold">Pan Am Phase</div>
-              <p className="mt-1">
-                Keep the round’s chart amount, then spend all extra money on as
-                much stock as possible.
-              </p>
-            </div>
           </div>
-        </Section>
+        </section>
       </div>
     </main>
   );

@@ -168,5 +168,51 @@ export const PANAMAI_DATA = {
     cruiser: 8,
     jet: 6,
   },
-
+referencePhases: [
+  {
+    id: 1,
+    title: "Event Phase",
+    description:
+      "Reveal and resolve the next event card corresponding to the current round.",
+    aiRules: [
+      "Standard rules — resolve the event card for the AI.",
+    ],
+  },
+  {
+    id: 2,
+    title: "Engineer Phase",
+    description:
+      "Players take turns assigning Engineers to specific actions.",
+    aiRules: [
+      "App rolls 2 dice for AI to select an action space on the Engineer chart.",
+      "App displays which section (A–E) the Engineer will be placed in.",
+      "Destination Section (B): Roll 1d4. 1 = top-left, 2 = top-right, 3 = bottom-left, 4 = bottom-right.",
+      "Plane Section (C): Take the largest plane available for AI.",
+    ],
+  },
+  {
+    id: 3,
+    title: "Resolution Phase",
+    description:
+      "Players gain the benefits of their Engineer's actions.",
+    aiRules: [
+      "Airports Section (A): Roll 2 dice and choose the first available airport.",
+      "Destinations Section (B): Discard the AI Destination cards but add the money to the AI budget.",
+      "Planes Section (C): Take the largest available plane.",
+      "Routes Section (D): For a maximum of two routes per phase, roll on the airplane chart for each available plane in inventory. No destination cards needed.",
+      "Optional: Limit AI to no more than 2 routes max per round, except round 7.",
+      "Directives Section (E): Choose for the AI player.",
+    ],
+  },
+  {
+    id: 4,
+    title: "Pan Am Phase",
+    description:
+      "Pan Am expands and players earn income.",
+    aiRules: [
+      "AI keeps the amount of money specified in the corresponding chart based on round.",
+      "Purchase as much stock as possible with the remainder.",
+    ],
+  },
+],
 };
